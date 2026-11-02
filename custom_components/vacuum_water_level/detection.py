@@ -107,8 +107,8 @@ def detect_water_low(
     """Detect water low condition.
 
     Priority order:
-        1. Clean water box binary sensor
-        2. Dock error sensor
+        1. Clean water box binary sensor (True = low)
+        2. Dock error sensor (True = clean water error)
         3. Prediction model (based on estimated remaining)
 
     Args:
@@ -122,16 +122,19 @@ def detect_water_low(
     Returns:
         Tuple of (is_water_low, source) where source is the detection method used.
     """
-    # Priority 1: clean water box sensor
+    # Priority 1 & 2: If ANY configured hardware sensor indicates water low, report it
+    if clean_water_sensor_state is True:
+        return (True, "clean_water_sensor")
+    if dock_error_state is True:
+        return (True, "dock_error_sensor")
+
+    # If physical sensors are configured and neither is True, physical sensors say water is OK
     if clean_water_sensor_state is not None:
-        return (clean_water_sensor_state, "clean_water_sensor")
-
-    # Priority 2: dock error sensor
+        return (False, "clean_water_sensor")
     if dock_error_state is not None:
-        # Dock error may indicate water low
-        return (dock_error_state, "dock_error_sensor")
+        return (False, "dock_error_sensor")
 
-    # Priority 3: prediction model
+    # Priority 3: prediction model (only when no hardware sensors are configured)
     is_low = predicted_remaining_pct <= threshold_pct
     return (is_low, "prediction_model")
 
@@ -145,8 +148,8 @@ def detect_waste_full(
     """Detect waste tank full condition.
 
     Priority order:
-        1. Dirty water box binary sensor
-        2. Dock error sensor
+        1. Dirty water box binary sensor (True = full)
+        2. Dock error sensor (True = dirty water error)
         3. Prediction model
 
     Args:
@@ -160,13 +163,17 @@ def detect_waste_full(
     Returns:
         Tuple of (is_waste_full, source) where source is the detection method used.
     """
-    # Priority 1: dirty water box sensor
-    if dirty_water_sensor_state is not None:
-        return (dirty_water_sensor_state, "dirty_water_sensor")
+    # Priority 1 & 2: If ANY configured hardware sensor indicates full, report it
+    if dirty_water_sensor_state is True:
+        return (True, "dirty_water_sensor")
+    if dock_error_state is True:
+        return (True, "dock_error_sensor")
 
-    # Priority 2: dock error sensor
+    # If physical sensors are configured and neither is True, physical sensors say waste is OK
+    if dirty_water_sensor_state is not None:
+        return (False, "dirty_water_sensor")
     if dock_error_state is not None:
-        return (dock_error_state, "dock_error_sensor")
+        return (False, "dock_error_sensor")
 
     # Priority 3: prediction model
     is_full = predicted_waste_pct >= threshold_pct
@@ -186,9 +193,10 @@ def detect_refill(
         2. Dock error clears (was error, now clear)
         3. Manual refill button
 
-    A refill is only detected if there was a prior warning (latched) and the
-    sensor/error has now cleared, or if the manual refill button was pressed.
-    This prevents false refills when the sensor is normally clear.
+    A refill is detected if:
+    - Clean water sensor cleared after warning
+    - Dock error cleared after warning
+    - Manual refill button was pressed
 
     Args:
         clean_water_sensor_state: Current state of clean water sensor (True = low).
@@ -205,17 +213,20 @@ def detect_refill(
     if clean_water_sensor_state is not None:
         if warning_was_latched and not clean_water_sensor_state:
             return (True, "clean_water_sensor_cleared")
-        return (False, "clean_water_sensor")
 
     # Priority 2: dock error clears after a warning
     if dock_error_state is not None:
         if warning_was_latched and not dock_error_state:
             return (True, "dock_error_cleared")
-        return (False, "dock_error_sensor")
 
     # Priority 3: manual refill button
     if manual_refill:
         return (True, "manual_refill")
+
+    if clean_water_sensor_state is not None:
+        return (False, "clean_water_sensor")
+    if dock_error_state is not None:
+        return (False, "dock_error_sensor")
 
     return (False, "none")
 
@@ -233,9 +244,6 @@ def detect_waste_empty(
         2. Dock full error clears (was error, now clear)
         3. Manual empty button
 
-    An empty is only detected if there was a prior waste full warning (latched)
-    and the sensor/error has now cleared, or if the manual empty button was pressed.
-
     Args:
         dirty_water_sensor_state: Current state of dirty water sensor (True = full).
             None if not configured.
@@ -251,17 +259,20 @@ def detect_waste_empty(
     if dirty_water_sensor_state is not None:
         if warning_was_latched and not dirty_water_sensor_state:
             return (True, "dirty_water_sensor_cleared")
-        return (False, "dirty_water_sensor")
 
-    # Priority 2: dock error clears after a warning
+    # Priority 2: dock full error clears after a warning
     if dock_error_state is not None:
         if warning_was_latched and not dock_error_state:
             return (True, "dock_full_error_cleared")
-        return (False, "dock_error_sensor")
 
     # Priority 3: manual empty button
     if manual_empty:
         return (True, "manual_empty")
+
+    if dirty_water_sensor_state is not None:
+        return (False, "dirty_water_sensor")
+    if dock_error_state is not None:
+        return (False, "dock_error_sensor")
 
     return (False, "none")
 
@@ -310,101 +321,234 @@ def detect_mop_washing(
 
 # Dock error parsing keywords
 CLEAN_WATER_ERROR_KEYWORDS = [
-    "clean water",
-    "clean_water",
-    "water box",
-    "water_box",
-    "water tank",
-    "water_tank",
-    "water low",
-    "water_low",
-    "water empty",
+    "clean_water_empty",
+    "clean water empty",
+    "clean_tank_empty",
+    "clean tank empty",
+    "clean_box_empty",
+    "clean box empty",
+    "clean_water_box_empty",
+    "clean water box empty",
+    "clean_water_tank_empty",
+    "clean water tank empty",
+    "empty_water_tank",
+    "empty water tank",
+    "empty_clean_tank",
+    "empty clean tank",
+    "empty_water_box",
+    "empty water box",
+    "empty_clean_water_tank",
+    "empty clean water tank",
+    "water_box_empty",
+    "water box empty",
+    "water_tank_empty",
+    "water tank empty",
     "water_empty",
-    "water missing",
-    "water_missing",
+    "water empty",
+    "no_water",
     "no water",
+    "water_low",
+    "water low",
+    "low_water",
+    "low water",
+    "clean_water_low",
+    "clean water low",
+    "clean_tank_low",
+    "clean tank low",
+    "water_box_low",
+    "water box low",
+    "water_tank_low",
+    "water tank low",
+    "water_insufficient",
     "water insufficient",
+    "insufficient_water",
+    "insufficient water",
+    "clean_water_insufficient",
+    "clean water insufficient",
+    "water_box_missing",
+    "water box missing",
+    "water_tank_missing",
+    "water tank missing",
+    "clean_tank_missing",
+    "clean tank missing",
+    "clean_water_missing",
+    "clean water missing",
+    "clean_water_box_missing",
+    "clean water box missing",
+    "water_box_not_installed",
+    "water box not installed",
+    "water_tank_not_installed",
+    "water tank not installed",
+    "clean_water_not_installed",
+    "clean water not installed",
+    "clean_water_box_not_installed",
+    "clean water box not installed",
+    "clean_tank_not_installed",
+    "clean tank not installed",
+    "water_box_uninstalled",
+    "water box uninstalled",
+    "clean_water_box_filter_blocked",
+    "clean water filter blocked",
 ]
 
 DIRTY_WATER_ERROR_KEYWORDS = [
-    "dirty water",
-    "dirty_water",
-    "waste water",
-    "waste_water",
-    "waste tank",
-    "waste_tank",
-    "dirty tank",
-    "dirty_tank",
-    "dirty box",
-    "dirty_box",
-    "waste full",
+    "dirty_water_full",
+    "dirty water full",
+    "dirty_tank_full",
+    "dirty tank full",
+    "dirty_box_full",
+    "dirty box full",
+    "dirty_water_box_full",
+    "dirty water box full",
+    "dirty_water_tank_full",
+    "dirty water tank full",
+    "waste_water_full",
+    "waste water full",
+    "waste_tank_full",
+    "waste tank full",
+    "waste_box_full",
+    "waste box full",
     "waste_full",
-    "dirty full",
+    "waste full",
     "dirty_full",
-    "tank full",
+    "dirty full",
     "tank_full",
+    "tank full",
+    "sewage_tank_full",
+    "sewage tank full",
+    "sewage_full",
+    "sewage full",
+    "dirty_water_overflow",
+    "dirty water overflow",
+    "waste_overflow",
+    "waste overflow",
+    "waste_tank_overflow",
+    "waste tank overflow",
+    "dirty_tank_overflow",
+    "dirty tank overflow",
+    "dirty_box_missing",
+    "dirty box missing",
+    "dirty_tank_missing",
+    "dirty tank missing",
+    "waste_tank_missing",
+    "waste tank missing",
+    "dirty_water_missing",
+    "dirty water missing",
+    "dirty_water_box_missing",
+    "dirty water box missing",
+    "dirty_box_not_installed",
+    "dirty box not installed",
+    "dirty_tank_not_installed",
+    "dirty tank not installed",
+    "waste_tank_not_installed",
+    "waste tank not installed",
+    "dirty_water_not_installed",
+    "dirty water not installed",
+    "dirty_water_box_not_installed",
+    "dirty water box not installed",
+    "dirty_box_uninstalled",
+    "dirty box uninstalled",
+    "dirty_tank_uninstalled",
+    "dirty tank uninstalled",
+    "waste_tank_uninstalled",
+    "waste tank uninstalled",
 ]
 
 
 NORMAL_DOCK_STATES = (
     "off", "false", "0", "no", "ok", "normal", "none", "",
-    "idle", "docked", "charging", "ready", "standby", "cleared", "success"
+    "idle", "docked", "charging", "ready", "standby", "cleared", "success",
+    "no_error", "no error", "clear", "healthy", "good",
 )
 
 
-def parse_dock_error_clean(dock_error_raw: str | None) -> bool | None:
+def parse_dock_error_clean(dock_error_raw: str | bool | None) -> bool | None:
     """Parse dock error state for clean water issues.
 
     Checks if the dock error text indicates a clean water problem
-    (empty, low, missing). Returns True if clean water issue detected,
-    False if the error text doesn't mention clean water, None if no input.
-
-    Args:
-        dock_error_raw: Raw dock error state string, or None.
-
-    Returns:
-        True if clean water issue, False if not, None if no input.
+    (empty, low, missing, not installed). Returns True if clean water issue detected,
+    False if normal / cleared / ok or unrelated, None if no input.
     """
     if dock_error_raw is None:
         return None
+    if isinstance(dock_error_raw, bool):
+        return dock_error_raw
     text = str(dock_error_raw).lower().strip()
     if text in NORMAL_DOCK_STATES:
         return False
-    # Check for clean water keywords
+
+    # Check for specific clean water error keywords
     for keyword in CLEAN_WATER_ERROR_KEYWORDS:
         if keyword in text:
             return True
-    # Check if it's a generic error (on/true) without specific water mention
-    if text in ("on", "true", "1", "yes", "error", "problem", "active"):
-        # Generic dock error - could be water or waste, treat as both
+
+    # If text explicitly indicates normal / ok / installed / full / ready state
+    ok_indicators = (
+        "ok", "normal", "installed", "attached", "present", "inserted",
+        "cleared", "ready", "good", "full", "healthy", "success", "clear"
+    )
+    has_ok = any(ok in text for ok in ok_indicators)
+    has_err = any(err in text for err in (
+        "empty", "low", "missing", "not_installed", "not installed",
+        "uninstalled", "not_attached", "not attached", "detached",
+        "insufficient", "dry", "problem", "fault", "leak", "blocked"
+    ))
+    if has_ok and not has_err:
+        return False
+
+    # Check for general clean water mention with error words
+    has_clean_kw = any(kw in text for kw in ("clean", "water_box", "water box", "water_tank", "water tank", "fresh_water", "fresh water"))
+    if has_clean_kw and has_err and not any(dirty in text for dirty in ("dirty", "waste", "sewage")):
         return True
+
+    # Generic dock error indicators (could be clean or dirty)
+    if text in ("on", "true", "1", "yes", "error", "problem", "active", "fault"):
+        return True
+
     return False
 
 
-def parse_dock_error_dirty(dock_error_raw: str | None) -> bool | None:
+def parse_dock_error_dirty(dock_error_raw: str | bool | None) -> bool | None:
     """Parse dock error state for dirty/waste water issues.
 
     Checks if the dock error text indicates a dirty/waste water problem
-    (tank full). Returns True if dirty water issue detected,
-    False if the error text doesn't mention dirty water, None if no input.
-
-    Args:
-        dock_error_raw: Raw dock error state string, or None.
-
-    Returns:
-        True if dirty water issue, False if not, None if no input.
+    (tank full, overflow, missing). Returns True if dirty water issue detected,
+    False if normal / cleared / ok or unrelated, None if no input.
     """
     if dock_error_raw is None:
         return None
+    if isinstance(dock_error_raw, bool):
+        return dock_error_raw
     text = str(dock_error_raw).lower().strip()
     if text in NORMAL_DOCK_STATES:
         return False
-    # Check for dirty water keywords
+
+    # Check for specific dirty water error keywords
     for keyword in DIRTY_WATER_ERROR_KEYWORDS:
         if keyword in text:
             return True
-    # Check if it's a generic error (on/true) without specific mention
-    if text in ("on", "true", "1", "yes", "error", "problem", "active"):
-        # Generic dock error - could be water or waste, treat as both
+
+    # If text explicitly indicates normal / ok / installed / emptied / empty / ready state
+    ok_indicators = (
+        "ok", "normal", "installed", "attached", "present", "inserted",
+        "cleared", "ready", "good", "empty", "emptied", "healthy", "success", "clear"
+    )
+    has_ok = any(ok in text for ok in ok_indicators)
+    has_err = any(err in text for err in (
+        "full", "overflow", "missing", "not_installed", "not installed",
+        "uninstalled", "not_attached", "not attached", "detached",
+        "problem", "fault", "leak", "blocked"
+    ))
+    if has_ok and not has_err:
+        return False
+
+    # Check for general dirty/waste mention with error words
+    has_dirty_kw = any(kw in text for kw in ("dirty", "waste", "sewage"))
+    if has_dirty_kw and has_err and not any(clean in text for clean in ("clean", "fresh_water", "fresh water")):
         return True
+
+    # Generic dock error indicators (could be clean or dirty)
+    if text in ("on", "true", "1", "yes", "error", "problem", "active", "fault"):
+        return True
+
     return False

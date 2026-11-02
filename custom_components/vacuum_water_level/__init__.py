@@ -53,7 +53,17 @@ async def async_setup_entry(hass, config_entry) -> bool:
     # Forward to platforms
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
 
+    # Register options update listener so option changes take effect immediately
+    config_entry.async_on_unload(
+        config_entry.add_update_listener(async_update_listener)
+    )
+
     return True
+
+
+async def async_update_listener(hass, config_entry) -> None:
+    """Handle options update."""
+    await hass.config_entries.async_reload(config_entry.entry_id)
 
 
 async def async_unload_entry(hass, config_entry) -> bool:

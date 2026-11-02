@@ -4,3 +4,13 @@ __pycache__/
 node_modules/
 dist/
 .env
+.env.example
+bun.lock
+metadata.json
+package.json
+server.ts
+src/
+index.html
+tsconfig.json
+vite.config.ts
+

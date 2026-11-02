@@ -194,12 +194,39 @@ class VacuumWaterLevelSensor(VacuumWaterLevelEntity, SensorEntity):
 
         if key == SENSOR_WATER_REMAINING_PCT:
             is_low, source = self.coordinator.get_water_low()
+            rem_ml = self.coordinator.get_water_remaining_ml()
             return {
+                "clean_tank_capacity_ml": self.coordinator.clean_tank_capacity,
                 "effective_capacity_ml": round(
                     self.coordinator.get_effective_clean_capacity(), 1
                 ),
                 "clean_reserve_ml": round(
                     self.coordinator.reserve.clean_reserve_ml, 1
+                ),
+                "water_remaining_ml": round(rem_ml, 1),
+                "water_used_since_refill_ml": round(
+                    self.coordinator._get_current_clean_used(), 1
+                ),
+                "water_low_threshold": self.coordinator.water_low_threshold,
+                "is_water_low": is_low,
+                "detection_source": source,
+                "cycles_observed": self.coordinator.water_model.cycles_observed,
+            }
+
+        if key == SENSOR_WATER_REMAINING_ML:
+            is_low, source = self.coordinator.get_water_low()
+            rem_pct = self.coordinator.get_water_remaining_pct()
+            return {
+                "clean_tank_capacity_ml": self.coordinator.clean_tank_capacity,
+                "effective_capacity_ml": round(
+                    self.coordinator.get_effective_clean_capacity(), 1
+                ),
+                "clean_reserve_ml": round(
+                    self.coordinator.reserve.clean_reserve_ml, 1
+                ),
+                "water_remaining_pct": round(rem_pct, 1),
+                "water_used_since_refill_ml": round(
+                    self.coordinator._get_current_clean_used(), 1
                 ),
                 "water_low_threshold": self.coordinator.water_low_threshold,
                 "is_water_low": is_low,
@@ -209,12 +236,18 @@ class VacuumWaterLevelSensor(VacuumWaterLevelEntity, SensorEntity):
 
         if key == SENSOR_WASTE_TANK_PCT:
             is_full, source = self.coordinator.get_waste_full()
+            waste_ml = self.coordinator.get_waste_ml()
             return {
+                "dirty_tank_capacity_ml": self.coordinator.dirty_tank_capacity,
                 "effective_capacity_ml": round(
                     self.coordinator.get_effective_dirty_capacity(), 1
                 ),
                 "dirty_reserve_ml": round(
                     self.coordinator.reserve.dirty_reserve_ml, 1
+                ),
+                "waste_tank_ml": round(waste_ml, 1),
+                "waste_collected_ml": round(
+                    self.coordinator._get_current_waste_collected(), 1
                 ),
                 "waste_full_threshold": self.coordinator.waste_full_threshold,
                 "is_waste_full": is_full,
@@ -224,9 +257,7 @@ class VacuumWaterLevelSensor(VacuumWaterLevelEntity, SensorEntity):
 
         if key == SENSOR_WATER_USED_SINCE_REFILL:
             return {
-                "area_ml_per_m2": self.coordinator.water_model.correction_factors.get(
-                    "area_ml_per_m2", 2.0
-                ),
+                "area_ml_per_m2": self.coordinator.water_model.base_consumption_rate,
                 "learned_wash_volume_ml": self.coordinator.water_model.learned_wash_volume_ml,
                 "pending_area_m2": self.coordinator.water_model.pending_area_m2,
                 "pending_wash_count": self.coordinator.water_model.pending_wash_count,
@@ -235,7 +266,24 @@ class VacuumWaterLevelSensor(VacuumWaterLevelEntity, SensorEntity):
             }
 
         if key == SENSOR_WASTE_TANK_ML:
+            is_full, source = self.coordinator.get_waste_full()
+            waste_pct = self.coordinator.get_waste_pct()
             return {
+                "dirty_tank_capacity_ml": self.coordinator.dirty_tank_capacity,
+                "effective_capacity_ml": round(
+                    self.coordinator.get_effective_dirty_capacity(), 1
+                ),
+                "dirty_reserve_ml": round(
+                    self.coordinator.reserve.dirty_reserve_ml, 1
+                ),
+                "waste_tank_pct": round(waste_pct, 1),
+                "waste_collected_ml": round(
+                    self.coordinator._get_current_waste_collected(), 1
+                ),
+                "waste_full_threshold": self.coordinator.waste_full_threshold,
+                "is_waste_full": is_full,
+                "detection_source": source,
+                "cycles_observed": self.coordinator.waste_model.cycles_observed,
                 "waste_ratio": self.coordinator.waste_model.waste_ratio,
                 "pending_usage_ml": self.coordinator.waste_model.pending_usage_ml,
             }
@@ -243,6 +291,7 @@ class VacuumWaterLevelSensor(VacuumWaterLevelEntity, SensorEntity):
         if key == SENSOR_WATER_CONSUMPTION_RATE:
             return {
                 "base_rate_ml_per_m2": self.coordinator.water_model.base_consumption_rate,
+                "effective_rate_ml_per_m2": self.coordinator.get_water_consumption_rate(),
                 "current_mop_mode": self.coordinator._cached_mop_mode,
                 "current_mop_intensity": self.coordinator._cached_mop_intensity,
             }
@@ -251,6 +300,7 @@ class VacuumWaterLevelSensor(VacuumWaterLevelEntity, SensorEntity):
             return {
                 "waste_ratio": self.coordinator.waste_model.waste_ratio,
                 "clean_water_rate_ml_per_m2": self.coordinator.get_water_consumption_rate(),
+                "dirty_fill_rate_ml_per_m2": self.coordinator.get_dirty_water_fill_rate(),
             }
 
         if key == SENSOR_PREDICTION_DIAGNOSTICS:

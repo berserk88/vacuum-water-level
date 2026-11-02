@@ -96,14 +96,14 @@ def _build_user_schema() -> vol.Schema:
                 CONF_CLEAN_TANK_CAPACITY, default=DEFAULT_CLEAN_TANK_CAPACITY
             ): selector.NumberSelector(
                 selector.NumberSelectorConfig(
-                    min=10, max=5000, step=1, mode=selector.NumberSelectorMode.BOX
+                    min=10, max=10000, step=1, mode=selector.NumberSelectorMode.BOX
                 )
             ),
             vol.Required(
                 CONF_DIRTY_TANK_CAPACITY, default=DEFAULT_DIRTY_TANK_CAPACITY
             ): selector.NumberSelector(
                 selector.NumberSelectorConfig(
-                    min=10, max=5000, step=1, mode=selector.NumberSelectorMode.BOX
+                    min=10, max=10000, step=1, mode=selector.NumberSelectorMode.BOX
                 )
             ),
             vol.Optional(
@@ -329,7 +329,7 @@ class VacuumWaterLevelOptionsFlow(config_entries.OptionsFlow):
                 ),
             ): selector.NumberSelector(
                 selector.NumberSelectorConfig(
-                    min=10, max=5000, step=1, mode=selector.NumberSelectorMode.BOX
+                    min=10, max=10000, step=1, mode=selector.NumberSelectorMode.BOX
                 )
             ),
             vol.Optional(
@@ -339,7 +339,7 @@ class VacuumWaterLevelOptionsFlow(config_entries.OptionsFlow):
                 ),
             ): selector.NumberSelector(
                 selector.NumberSelectorConfig(
-                    min=10, max=5000, step=1, mode=selector.NumberSelectorMode.BOX
+                    min=10, max=10000, step=1, mode=selector.NumberSelectorMode.BOX
                 )
             ),
             vol.Optional(

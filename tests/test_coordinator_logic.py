@@ -282,3 +282,91 @@ class TestClearModelPreservesReserve:
 
         # Waste model should be reset
         assert wsm.cycles_observed == 0
+
+
+class TestErrorToOkClearing:
+    """Tests for transition from error to ok and volume-% alignment."""
+
+    def test_clean_error_to_ok_detected_refill(self):
+        """Test transition from clean error to ok detects refill."""
+        from custom_components.vacuum_water_level.detection import (
+            parse_dock_error_clean,
+            detect_refill,
+        )
+        # Prior state: error
+        prev_err = parse_dock_error_clean("water_box_empty")
+        assert prev_err is True
+
+        # New state: ok
+        curr_err = parse_dock_error_clean("clean water ok")
+        assert curr_err is False
+
+        # Transition: hardware cleared
+        hardware_cleared = (prev_err is True and curr_err is False)
+        detected, source = detect_refill(
+            clean_water_sensor_state=None,
+            dock_error_state=curr_err,
+            manual_refill=False,
+            warning_was_latched=hardware_cleared,
+        )
+        assert detected is True
+        assert source == "dock_error_cleared"
+
+    def test_dirty_error_to_ok_detected_empty(self):
+        """Test transition from dirty error to ok detects empty."""
+        from custom_components.vacuum_water_level.detection import (
+            parse_dock_error_dirty,
+            detect_waste_empty,
+        )
+        prev_err = parse_dock_error_dirty("dirty_water_tank_full")
+        assert prev_err is True
+
+        curr_err = parse_dock_error_dirty("dirty water empty")
+        assert curr_err is False
+
+        hardware_cleared = (prev_err is True and curr_err is False)
+        detected, source = detect_waste_empty(
+            dirty_water_sensor_state=None,
+            dock_error_state=curr_err,
+            manual_empty=False,
+            warning_was_latched=hardware_cleared,
+        )
+        assert detected is True
+        assert source == "dock_full_error_cleared"
+
+    def test_volume_and_pct_aligned_at_all_levels(self):
+        """Test that water volume in mL and remaining % align proportionally."""
+        from custom_components.vacuum_water_level.learning import (
+            compute_water_remaining_pct,
+            compute_water_remaining_ml,
+            compute_waste_pct,
+            compute_waste_ml,
+        )
+        capacity = 3500.0
+        reserve = 120.0
+        effective_cap = capacity - reserve  # 3380.0
+
+        # Full (after refill)
+        assert compute_water_remaining_pct(0.0, capacity, reserve) == 100.0
+        assert compute_water_remaining_ml(0.0, capacity, reserve) == effective_cap
+
+        # Half usable
+        half_used = effective_cap / 2
+        assert compute_water_remaining_pct(half_used, capacity, reserve) == 50.0
+        assert compute_water_remaining_ml(half_used, capacity, reserve) == half_used
+
+        # Empty (water low alert level)
+        assert compute_water_remaining_pct(effective_cap, capacity, reserve) == 0.0
+        assert compute_water_remaining_ml(effective_cap, capacity, reserve) == 0.0
+
+        # Dirty tank: Empty (after empty)
+        dirty_cap = 3000.0
+        dirty_reserve = 150.0
+        effective_dirty = dirty_cap - dirty_reserve  # 2850.0
+        assert compute_waste_pct(0.0, dirty_cap, dirty_reserve) == 0.0
+        assert compute_waste_ml(0.0, dirty_cap, dirty_reserve) == 0.0
+
+        # Dirty tank: Full (at capacity limit)
+        assert compute_waste_pct(effective_dirty, dirty_cap, dirty_reserve) == 100.0
+        assert compute_waste_ml(effective_dirty, dirty_cap, dirty_reserve) == effective_dirty
+

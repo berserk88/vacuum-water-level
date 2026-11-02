@@ -129,6 +129,12 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
         self._cached_clean_water_sensor: bool | None = None
         self._cached_dirty_water_sensor: bool | None = None
 
+        # Previous companion entity states for transition detection
+        self._previous_clean_water_sensor: bool | None = None
+        self._previous_dirty_water_sensor: bool | None = None
+        self._previous_dock_error_clean: bool | None = None
+        self._previous_dock_error_dirty: bool | None = None
+
         self._last_update_time: datetime | None = None
 
     @property
@@ -157,16 +163,26 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
     @property
     def clean_tank_capacity(self) -> float:
         """Return clean tank capacity in mL."""
-        return float(
-            self._get_config(CONF_CLEAN_TANK_CAPACITY, DEFAULT_CLEAN_TANK_CAPACITY)
-        )
+        raw = self._get_config(CONF_CLEAN_TANK_CAPACITY, DEFAULT_CLEAN_TANK_CAPACITY)
+        try:
+            val = float(str(raw).replace(",", "").replace("mL", "").replace("ml", "").strip())
+            if 0 < val <= 15.0:
+                val *= 1000.0
+            return max(val, 10.0)
+        except (ValueError, TypeError):
+            return float(DEFAULT_CLEAN_TANK_CAPACITY)
 
     @property
     def dirty_tank_capacity(self) -> float:
         """Return dirty tank capacity in mL."""
-        return float(
-            self._get_config(CONF_DIRTY_TANK_CAPACITY, DEFAULT_DIRTY_TANK_CAPACITY)
-        )
+        raw = self._get_config(CONF_DIRTY_TANK_CAPACITY, DEFAULT_DIRTY_TANK_CAPACITY)
+        try:
+            val = float(str(raw).replace(",", "").replace("mL", "").replace("ml", "").strip())
+            if 0 < val <= 15.0:
+                val *= 1000.0
+            return max(val, 10.0)
+        except (ValueError, TypeError):
+            return float(DEFAULT_DIRTY_TANK_CAPACITY)
 
     @property
     def water_low_threshold(self) -> float:
@@ -222,6 +238,22 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
         """Return dirty water sensor entity ID."""
         return self._get_config(CONF_DIRTY_WATER_SENSOR)
 
+    def _get_current_clean_used(self) -> float:
+        """Return total clean water used including current in-progress session."""
+        total = self.state.water_used_since_refill_ml
+        if self.state.cleaning_in_progress and not self.state.session_checkpointed:
+            _, provisional, _ = self._get_provisional_session_usage()
+            total += provisional
+        return total
+
+    def _get_current_waste_collected(self) -> float:
+        """Return total waste water collected including current in-progress session."""
+        total = self.state.waste_collected_ml
+        if self.state.cleaning_in_progress and not self.state.session_checkpointed:
+            _, provisional, _ = self._get_provisional_session_usage()
+            total += self.waste_model.estimate_waste(provisional)
+        return total
+
     def get_effective_clean_capacity(self) -> float:
         """Return effective clean tank capacity (capacity - reserve)."""
         return self.reserve.effective_clean_capacity(self.clean_tank_capacity)
@@ -233,7 +265,7 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
     def get_water_remaining_pct(self) -> float:
         """Return predicted water remaining percentage."""
         return compute_water_remaining_pct(
-            self.state.water_used_since_refill_ml,
+            self._get_current_clean_used(),
             self.clean_tank_capacity,
             self.reserve.clean_reserve_ml,
         )
@@ -241,7 +273,7 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
     def get_water_remaining_ml(self) -> float:
         """Return predicted water remaining in mL."""
         return compute_water_remaining_ml(
-            self.state.water_used_since_refill_ml,
+            self._get_current_clean_used(),
             self.clean_tank_capacity,
             self.reserve.clean_reserve_ml,
         )
@@ -249,7 +281,7 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
     def get_waste_pct(self) -> float:
         """Return predicted waste tank fill percentage."""
         return compute_waste_pct(
-            self.state.waste_collected_ml,
+            self._get_current_waste_collected(),
             self.dirty_tank_capacity,
             self.reserve.dirty_reserve_ml,
         )
@@ -257,7 +289,7 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
     def get_waste_ml(self) -> float:
         """Return predicted waste tank fill in mL."""
         return compute_waste_ml(
-            self.state.waste_collected_ml,
+            self._get_current_waste_collected(),
             self.dirty_tank_capacity,
             self.reserve.dirty_reserve_ml,
         )
@@ -332,6 +364,12 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
 
     def _refresh_cached_states(self) -> None:
         """Refresh all cached companion entity states."""
+        # Save previous states before reading new values for edge transition detection
+        self._previous_clean_water_sensor = self._cached_clean_water_sensor
+        self._previous_dirty_water_sensor = self._cached_dirty_water_sensor
+        self._previous_dock_error_clean = parse_dock_error_clean(self._cached_dock_error_raw)
+        self._previous_dock_error_dirty = parse_dock_error_dirty(self._cached_dock_error_raw)
+
         # Vacuum state
         vacuum_state = get_entity_state(self.hass, self.vacuum_entity_id)
         self._cached_vacuum_state = get_str_state(vacuum_state) if vacuum_state else None
@@ -557,19 +595,27 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
                     _, provisional, _ = self._get_provisional_session_usage()
                     total_used += provisional
 
-                # Learn reserve volume (reserve learning before calibration)
-                self.reserve.update_clean_reserve(
-                    self.clean_tank_capacity,
-                    total_used,
-                )
-
-                _LOGGER.debug(
-                    "Vacuum Water Level: Water low warning detected. "
-                    "Reserve: %.1f mL (source: %s, total_used: %.1f mL)",
-                    self.reserve.clean_reserve_ml,
-                    source,
-                    total_used,
-                )
+                # Only learn reserve if vacuum actually consumed substantial water (>= 35% capacity)
+                # Warnings on a full or nearly full tank are dock errors, tank removals, or glitches
+                if total_used >= self.clean_tank_capacity * 0.35:
+                    self.reserve.update_clean_reserve(
+                        self.clean_tank_capacity,
+                        total_used,
+                    )
+                    _LOGGER.debug(
+                        "Vacuum Water Level: Water low warning detected. "
+                        "Reserve: %.1f mL (source: %s, total_used: %.1f mL)",
+                        self.reserve.clean_reserve_ml,
+                        source,
+                        total_used,
+                    )
+                else:
+                    _LOGGER.debug(
+                        "Vacuum Water Level: Water low warning ignored for reserve learning "
+                        "because total_used (%.1f mL) < 35%% of capacity (%.1f mL).",
+                        total_used,
+                        self.clean_tank_capacity,
+                    )
             else:
                 _LOGGER.debug(
                     "Vacuum Water Level: Water low predicted (source: %s). "
@@ -607,19 +653,26 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
                     _, provisional, _ = self._get_provisional_session_usage()
                     total_waste += self.waste_model.estimate_waste(provisional)
 
-                # Learn reserve volume
-                self.reserve.update_dirty_reserve(
-                    self.dirty_tank_capacity,
-                    total_waste,
-                )
-
-                _LOGGER.debug(
-                    "Vacuum Water Level: Waste tank full warning detected. "
-                    "Reserve: %.1f mL (source: %s, total_waste: %.1f mL)",
-                    self.reserve.dirty_reserve_ml,
-                    source,
-                    total_waste,
-                )
+                # Only learn reserve if dirty water accumulated substantially (>= 35% capacity)
+                if total_waste >= self.dirty_tank_capacity * 0.35:
+                    self.reserve.update_dirty_reserve(
+                        self.dirty_tank_capacity,
+                        total_waste,
+                    )
+                    _LOGGER.debug(
+                        "Vacuum Water Level: Waste tank full warning detected. "
+                        "Reserve: %.1f mL (source: %s, total_waste: %.1f mL)",
+                        self.reserve.dirty_reserve_ml,
+                        source,
+                        total_waste,
+                    )
+                else:
+                    _LOGGER.debug(
+                        "Vacuum Water Level: Waste full warning ignored for reserve learning "
+                        "because total_waste (%.1f mL) < 35%% of capacity (%.1f mL).",
+                        total_waste,
+                        self.dirty_tank_capacity,
+                    )
             else:
                 _LOGGER.debug(
                     "Vacuum Water Level: Waste full predicted (source: %s). "
@@ -636,27 +689,37 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
     def _check_refill(self) -> None:
         """Check for water refill and calibrate if detected.
 
-        Refill is only detected when a prior water low warning was latched
-        and the sensor/error has now cleared, or when the manual button is pressed.
+        Refill is detected when a prior water low warning was latched
+        and the sensor/error has now cleared, or when the physical sensor/dock
+        error transitions from error (True) to ok (False), or when manual button is pressed.
         Calibration uses effective capacity (capacity - reserve) when a warning
         was latched, giving us the actual water consumed.
         """
+        dock_error_clean = parse_dock_error_clean(self._cached_dock_error_raw)
+
+        # Detect direct hardware transition from error (True) to ok (False)
+        hardware_cleared = (
+            (self._previous_clean_water_sensor is True and self._cached_clean_water_sensor is False)
+            or (self._previous_dock_error_clean is True and dock_error_clean is False)
+        )
+        warning_latched = self.state.clean_warning_latched or hardware_cleared
+
         refill_detected, source = detect_refill(
             self._cached_clean_water_sensor,
-            parse_dock_error_clean(self._cached_dock_error_raw),
+            dock_error_clean,
             self._manual_refill_requested,
-            warning_was_latched=self.state.clean_warning_latched,
+            warning_was_latched=warning_latched,
         )
 
         if refill_detected:
             # Checkpoint in-progress session so calibration has accurate data
             self._checkpoint_session()
 
-            if self.state.water_used_since_refill_ml > 0:
+            if self.state.water_used_since_refill_ml >= 50.0 and self.water_model.pending_area_m2 >= 5.0:
                 # Refill detected - calibrate water model
                 # When a warning was latched, actual usage = effective capacity
                 # (what the vacuum considers empty after reserve)
-                if self.state.clean_warning_latched:
+                if warning_latched:
                     actual_usage = self.get_effective_clean_capacity()
                 else:
                     actual_usage = self.state.water_used_since_refill_ml
@@ -670,6 +733,10 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
                     actual_usage,
                     self.water_model.cycles_observed,
                 )
+            else:
+                self.water_model.pending_usage_ml = 0.0
+                self.water_model.pending_area_m2 = 0.0
+                self.water_model.pending_wash_count = 0
 
             # Unconditionally reset water tracking, clear warning latch, and persist
             self.state.water_used_since_refill_ml = 0.0
@@ -681,33 +748,41 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
     def _check_waste_empty(self) -> None:
         """Check for waste tank empty and calibrate if detected.
 
-        Empty is only detected when a prior waste full warning was latched
-        and the sensor/error has now cleared, or when the manual button is pressed.
+        Empty is detected when a prior waste full warning was latched
+        and the sensor/error has now cleared, or when the physical sensor/dock
+        error transitions from error (True) to ok (False), or when manual button is pressed.
         Calibration uses effective dirty capacity when a warning was latched.
         """
+        dock_error_dirty = parse_dock_error_dirty(self._cached_dock_error_raw)
+
+        # Detect direct hardware transition from error (True) to ok (False)
+        hardware_cleared = (
+            (self._previous_dirty_water_sensor is True and self._cached_dirty_water_sensor is False)
+            or (self._previous_dock_error_dirty is True and dock_error_dirty is False)
+        )
+        warning_latched = self.state.dirty_warning_latched or hardware_cleared
+
         empty_detected, source = detect_waste_empty(
             self._cached_dirty_water_sensor,
-            parse_dock_error_dirty(self._cached_dock_error_raw),
+            dock_error_dirty,
             self._manual_empty_requested,
-            warning_was_latched=self.state.dirty_warning_latched,
+            warning_was_latched=warning_latched,
         )
 
         if empty_detected:
             # Checkpoint in-progress session so calibration has accurate data
             self._checkpoint_session()
 
-            if self.state.waste_collected_ml > 0:
+            clean_water_reference = self.state.clean_water_used_since_waste_empty_ml
+            if self.state.waste_collected_ml >= 20.0 and clean_water_reference >= 50.0:
                 # Waste tank emptied - calibrate waste model
                 # When a warning was latched, actual waste = effective dirty capacity
-                if self.state.dirty_warning_latched:
+                if warning_latched:
                     actual_waste = self.get_effective_dirty_capacity()
                 else:
                     actual_waste = self.state.waste_collected_ml
 
-                # Use clean water used since waste empty as reference
-                clean_water_reference = self.state.clean_water_used_since_waste_empty_ml
-                if clean_water_reference > 0:
-                    self.waste_model.calibrate(actual_waste, clean_water_reference)
+                self.waste_model.calibrate(actual_waste, clean_water_reference)
 
                 _LOGGER.debug(
                     "Vacuum Water Level: Waste empty detected (source: %s). "
@@ -716,6 +791,8 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
                     actual_waste,
                     self.waste_model.cycles_observed,
                 )
+            else:
+                self.waste_model.pending_usage_ml = 0.0
 
             # Unconditionally reset waste tracking, clear warning latch, and persist
             self.state.waste_collected_ml = 0.0
@@ -739,12 +816,20 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
         self._process_cleaning_cycle()
         # If refill wasn't detected via sensors, force it
         if self._manual_refill_requested:
-            if self.state.clean_warning_latched:
-                actual_usage = self.get_effective_clean_capacity()
-            else:
-                actual_usage = self.state.water_used_since_refill_ml
-            if actual_usage > 0:
+            if (
+                self.state.water_used_since_refill_ml >= 50.0
+                and self.water_model.pending_area_m2 >= 5.0
+            ):
+                if self.state.clean_warning_latched:
+                    actual_usage = self.get_effective_clean_capacity()
+                else:
+                    actual_usage = self.state.water_used_since_refill_ml
                 self.water_model.calibrate(actual_usage)
+            else:
+                self.water_model.pending_usage_ml = 0.0
+                self.water_model.pending_area_m2 = 0.0
+                self.water_model.pending_wash_count = 0
+
             self.state.water_used_since_refill_ml = 0.0
             self.state.last_refill = datetime.now(timezone.utc).isoformat()
             self.state.clean_warning_latched = False
@@ -757,13 +842,16 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
         self._manual_empty_requested = True
         self._process_cleaning_cycle()
         if self._manual_empty_requested:
-            if self.state.dirty_warning_latched:
-                actual_waste = self.get_effective_dirty_capacity()
-            else:
-                actual_waste = self.state.waste_collected_ml
             clean_water_reference = self.state.clean_water_used_since_waste_empty_ml
-            if actual_waste > 0 and clean_water_reference > 0:
+            if self.state.waste_collected_ml >= 20.0 and clean_water_reference >= 50.0:
+                if self.state.dirty_warning_latched:
+                    actual_waste = self.get_effective_dirty_capacity()
+                else:
+                    actual_waste = self.state.waste_collected_ml
                 self.waste_model.calibrate(actual_waste, clean_water_reference)
+            else:
+                self.waste_model.pending_usage_ml = 0.0
+
             self.state.waste_collected_ml = 0.0
             self.state.clean_water_used_since_waste_empty_ml = 0.0
             self.state.last_waste_empty = datetime.now(timezone.utc).isoformat()
@@ -775,16 +863,15 @@ class VacuumWaterLevelCoordinator(DataUpdateCoordinator):
     def clear_prediction_model(self) -> None:
         """Handle clear prediction model button press.
 
-        Resets water_model and waste_model but preserves:
-            - clean_reserve_ml
-            - dirty_reserve_ml
-            - warning_cycles
+        Resets water_model, waste_model, and learned reserve volumes.
         """
         self.water_model.reset_model()
         self.waste_model.reset_model()
-        # Do NOT reset reserve learning - it represents physical vacuum behavior
+        self.reserve.clean_reserve_ml = 0.0
+        self.reserve.dirty_reserve_ml = 0.0
+        self.reserve.warning_cycles = 0
         self._persist()
-        _LOGGER.debug("Vacuum Water Level: Prediction models cleared")
+        _LOGGER.debug("Vacuum Water Level: Prediction models and learned reserves cleared")
         self.async_set_updated_data(self.get_diagnostics())
 
     @callback

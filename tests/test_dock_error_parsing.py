@@ -133,3 +133,13 @@ class TestDockErrorSpecificity:
         text = "error"
         assert parse_dock_error_clean(text) is True
         assert parse_dock_error_dirty(text) is True
+
+    def test_clean_water_ok_states_not_errors(self):
+        """Test that ok/normal/installed states are not parsed as clean water error."""
+        for state in ("clean water ok", "clean_water_ok", "water_box_ok", "clean water full", "clean_water_tank_full", "water_box_installed", "clean_water_installed", "no_error", "clear"):
+            assert parse_dock_error_clean(state) is False, f"Expected False for clean state: {state}"
+
+    def test_dirty_water_ok_states_not_errors(self):
+        """Test that ok/normal/emptied/empty states are not parsed as dirty water error."""
+        for state in ("dirty water empty", "dirty_water_empty", "waste_tank_empty", "dirty_tank_ok", "waste_tank_ok", "dirty_water_installed", "dirty_water_tank_emptied", "no_error", "clear"):
+            assert parse_dock_error_dirty(state) is False, f"Expected False for dirty state: {state}"

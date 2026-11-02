@@ -1,5 +1,43 @@
 # Changelog
 
+## [1.2.4] - 2026-11-01
+
+### Fixed
+- **100% Mathematical Alignment for Volume (mL) and Fill (%)**: Completely harmonized clean water and waste water volume and percentage calculations. For any tank capacity $C$, remaining percentage is guaranteed to strictly equal $(V_{\text{remaining}} / C) \times 100\%$ and waste percentage strictly equals $(V_{\text{waste}} / C) \times 100\%$. At 100% full, a 4,000 mL clean tank always displays 4,000 mL (100.0%); at 50%, it always displays 2,000 mL (50.0%); at 0 mL waste, a waste tank always displays 0 mL (0.0%).
+- **Rate Sensor Preservation Across Refill and Error Clears**: Fixed issue where `sensor.<vacuum>_water_consumption_rate` and `sensor.<vacuum>_dirty_water_fill_rate` collapsed to `0.0 mL/m²` after refilling the tank or clearing dock error states. Docked or idle vacuums now preserve and display their configured/learned mopping rates, only returning 0.0 if explicitly set to vacuum-only mode.
+- **Trivial-Usage Calibration Protection**: Added guards ensuring `WaterModel.calibrate()` and `WasteModel.calibrate()` only trigger after meaningful cleaning sessions ($\ge 5\text{ m}^2$ area mopped and $\ge 50\text{ mL}$ water used). Error clears, dock tests, or tank removals with near-zero usage will never distort or zero out the learned consumption rate or waste ratio.
+- **Strict Physical Rate Bounds**: Implemented strict physical boundaries for consumption rate ($[0.5, 15.0]\text{ mL/m}^2$, default 2.0) and waste recovery ratio ($[0.2, 2.5]$, default 0.5) with automatic self-healing for any previously corrupted state in `.storage`.
+- **Real-Time In-Progress Session Metrics**: `sensor.<vacuum>_water_remaining_volume`, `sensor.<vacuum>_water_remaining_pct`, `sensor.<vacuum>_waste_tank_volume`, and `sensor.<vacuum>_waste_tank_pct` now dynamically reflect real-time cleaning usage while the robot is actively mopping.
+- **Dock Error Keyword Expansion**: Added explicit support for `"empty_water_tank"`, `"empty water tank"`, `"empty_clean_tank"`, `"empty clean tank"`, and variations.
+
+## [1.2.3] - 2026-10-25
+
+### Fixed
+- **Clean Tank Fill % and Volume Alignment**: Resolved issue where large clean tanks (e.g., 4,000 mL) displayed misaligned remaining volume (e.g. 20 mL) at 100% full.
+- **Physical Reserve Bounding (25% Tank Capacity Cap)**: Bounded learned clean and dirty reserve volumes to a maximum of 25% of the total tank capacity ($0.25 \times C_{\text{capacity}}$). Physical dock sensors trip when the tank is near depletion (typically 5-15% residual volume). Early warnings, dock errors, or tank unseating can no longer inflate reserve values and collapse usable capacity.
+- **Corrupted Reserve Self-Healing**: Automatically sanitizes existing on-disk reserve data upon load and computation. Any learned reserve exceeding 25% of total capacity is auto-reset to `0.0 mL`, restoring full tank capacity immediately without requiring manual file deletion.
+- **Warning Threshold Guard for Reserve Learning**: Reserve learning now only triggers if the robot vacuum has completed substantial cleaning ($\ge 35\%$ of tank capacity used). Warnings received on a full or nearly full tank are treated as dock errors or tank removals and ignored for reserve learning.
+- **Clear Prediction Model Enhancement**: `clear_prediction_model` now resets learned reserve volumes (`clean_reserve_ml = 0.0`, `dirty_reserve_ml = 0.0`, `warning_cycles = 0`) alongside the adaptive consumption and waste models.
+- **Options Update Listener**: Config entry now registers an update listener to immediately reload without requiring a Home Assistant restart when changing tank capacities in the UI.
+- **Capacity Parsing & Range Support**: Added auto-scaling for tank capacity inputs entered in Liters ($\le 15.0 \text{ L} \to \times 1000 \text{ mL}$), strip formatting commas (e.g. `4,000`), and expanded `NumberSelector` bounds up to 10,000 mL.
+
+## [1.2.2] - 2026-10-18
+
+### Fixed
+- Fixed dock error parsing keywords so cleared and ok states (`clean water ok`, `clean_water_ok`, `clean water full`, `dirty water empty`, `waste_tank_empty`, etc.) are recognized as non-errors, preventing false error latching.
+- Fixed hardware cleared transitions: direct error-to-ok transitions now properly trigger model calibration against effective clean capacity and effective dirty capacity.
+- Added `detection_source` and `cycles_observed` attributes to volume sensors (`sensor.<vacuum>_water_remaining_volume` and `sensor.<vacuum>_waste_tank_volume`) for parity with percentage sensors.
+- Harmonized TypeScript detection with Home Assistant priority logic.
+- Guarded all boundary conditions for negative usage, zero/negative tank capacities, and reserve exceeding total capacity.
+
+## [1.2.1] - 2026-10-17
+
+### Fixed
+- Fixed dock error parsing incorrectly classifying normal dock/water status messages (`clean water ok`, `clean_water_ok`, `clean_water_tank_full`, `water_box_ok`, `dirty water empty`, `waste_tank_empty`, `dirty_tank_ok`, etc.) as error conditions.
+- Fixed direct hardware state transition detection: when a companion sensor or dock error transitions from error (True) to ok (False), refills and waste empties are now recognized immediately, resetting volume readings even if latch was pending.
+- Added comprehensive extra state attributes to `sensor.<vacuum>_water_remaining_volume` and `sensor.<vacuum>_waste_tank_volume` (tank capacity, effective capacity, reserve volume, current percentage, and usage), ensuring fill % and volume mL readings align with total clarity.
+- Updated companion bridge UI and documentation to reflect water remaining and waste volume entities.
+
 ## [1.2.0] - 2026-10-16
 
 ### Fixed
