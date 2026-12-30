@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.0] - 2026-12-30
+
+### Fixed
+- **Incremental Real-Time Area Tracking (No Wraparound or Restart Spikes)**: Replaced end-of-session and `session_checkpointed` accounting with a persisted incremental area cursor (`session_last_area`). Fixes stale previous-run area wraparound (where crossing the previous run's area caused usage to jump backwards), keeps `Water Used Since Refill` 100% live and synchronized with `Water Remaining` during active cleaning, allows seamless continued tracking after mid-clean refills, and prevents lifetime-area spikes on Home Assistant restarts.
+- **Roborock Mop Wash Detection & Immediate Accounting**: Fixed `detect_mop_washing` rejecting Roborock's official `"washing_the_mop"` / `"washing_the_mop_2"` status strings while excluding `"going_to_wash_the_mop"` and drying states. Pre-clean, mid-clean, and post-clean mop washes are now recorded immediately into clean/waste totals instead of being dropped when `is_cleaning` is `False`.
+- **Dual-Sensor False-Reset Loop Eliminated**: Fixed `detect_refill` and `detect_waste_empty` where a healthy (`False`) tank sensor immediately reset the tank to 100% while `dock_error` was still actively reporting `water_empty` or `waste_water_tank_full`. Auto-reset now requires a latched hardware warning AND all configured hardware indicators to be confirmed clear (`False`).
+- **Unavailable / Unknown State Resilience**: Transient `unavailable` or `unknown` entity states (e.g. Wi-Fi or Roborock cloud blips) are now treated as `None` (no-op) rather than `"ok"`/`False` or `0.0 m²`, preventing unexpected tank resets and area glitches.
+- **Roborock Dock Error & Attachment Sensor Safeguards**: Prevents `cleaning_tank_full_or_blocked`, `duct_blockage`, `no_dustbin`, and `dirty_tank_latch_open` from falsely triggering clean-water empty errors or resetting tanks. Auto-discovery now excludes `*_attached`/`*_installed` presence sensors (such as `water_box_attached`), prefers `water_shortage` and per-run `cleaning_area` over `total_cleaning_area`, and the coordinator safely ignores misconfigured attachment sensors with a helpful log warning.
+- **Hybrid Hardware + Prediction Threshold Alerts**: `Water Low` and `Waste Tank Full` binary sensors now trigger whenever EITHER a hardware sensor/dock error is active OR the predicted percentage crosses the configured threshold—while keeping hardware warning latches strictly separate so predicted thresholds never cause false auto-resets.
+- **Dock-Scale Calibration & Faster Convergence**: Expanded physical learning bounds (`area_ml_per_m2` up to `30.0`, `wash_volume_ml` up to `400.0`, `waste_ratio` in `[0.15, 1.5]`), added dock-appropriate initial defaults for large tanks (`>= 1,000 mL`), added adaptive early EWMA convergence, excluded dry vacuum-only area from mopping calibration, and restricted model calibration to ground-truth hardware-empty/full cycles (preventing manual half-tank top-offs from distorting learned rates).
+- **Area Unit Conversion & Sensor Semantics**: Automatically converts `ft²` area sensors to `m²`, removes the misleading `battery` device class from percentage water/waste sensors, populates initial coordinator data immediately on setup, and updates device `sw_version` dynamically.
+
 ## [1.2.4] - 2026-11-01
 
 ### Fixed

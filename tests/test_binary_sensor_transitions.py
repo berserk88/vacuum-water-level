@@ -26,11 +26,11 @@ class TestWaterLowDetection:
         assert source == "clean_water_sensor"
 
     def test_water_not_low_via_clean_water_sensor(self):
-        """Test water not low via clean water box sensor."""
+        """Test water not low when both clean water sensor and prediction are OK."""
         is_low, source = detect_water_low(
             clean_water_sensor_state=False,
             dock_error_state=None,
-            predicted_remaining_pct=5.0,
+            predicted_remaining_pct=50.0,
             threshold_pct=15.0,
         )
         assert is_low is False
@@ -79,16 +79,16 @@ class TestWaterLowDetection:
         )
         assert is_low is True  # <= threshold means low
 
-    def test_water_low_priority_sensor_over_prediction(self):
-        """Test that clean water sensor takes priority over prediction."""
+    def test_water_low_triggers_from_prediction_even_when_sensor_clear(self):
+        """Test that predicted low threshold triggers alert even if hardware sensor is clear."""
         is_low, source = detect_water_low(
-            clean_water_sensor_state=False,  # Sensor says not low
+            clean_water_sensor_state=False,  # Sensor has not tripped yet
             dock_error_state=None,
-            predicted_remaining_pct=5.0,  # Prediction says low
+            predicted_remaining_pct=5.0,  # Prediction crossed threshold
             threshold_pct=15.0,
         )
-        assert is_low is False
-        assert source == "clean_water_sensor"
+        assert is_low is True
+        assert source == "prediction_model"
 
     def test_water_low_transition_from_not_low_to_low(self):
         """Test transition from not low to low via prediction."""
@@ -146,11 +146,11 @@ class TestWasteFullDetection:
         assert source == "dirty_water_sensor"
 
     def test_waste_not_full_via_dirty_water_sensor(self):
-        """Test waste not full via dirty water box sensor."""
+        """Test waste not full when both dirty water sensor and prediction are OK."""
         is_full, source = detect_waste_full(
             dirty_water_sensor_state=False,
             dock_error_state=None,
-            predicted_waste_pct=95.0,
+            predicted_waste_pct=40.0,
             threshold_pct=85.0,
         )
         assert is_full is False
@@ -199,16 +199,16 @@ class TestWasteFullDetection:
         )
         assert is_full is True  # >= threshold means full
 
-    def test_waste_full_priority_sensor_over_prediction(self):
-        """Test that dirty water sensor takes priority over prediction."""
+    def test_waste_full_triggers_from_prediction_even_when_sensor_clear(self):
+        """Test that predicted full threshold triggers alert even if hardware sensor is clear."""
         is_full, source = detect_waste_full(
-            dirty_water_sensor_state=False,  # Sensor says not full
+            dirty_water_sensor_state=False,  # Sensor has not tripped yet
             dock_error_state=None,
-            predicted_waste_pct=95.0,  # Prediction says full
+            predicted_waste_pct=95.0,  # Prediction crossed threshold
             threshold_pct=85.0,
         )
-        assert is_full is False
-        assert source == "dirty_water_sensor"
+        assert is_full is True
+        assert source == "prediction_model"
 
     def test_waste_full_transition_not_full_to_full(self):
         """Test transition from not full to full via prediction."""

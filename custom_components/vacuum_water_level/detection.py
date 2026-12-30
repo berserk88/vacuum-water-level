@@ -1,12 +1,12 @@
-"""Central detection logic for cleaning state, water low, and waste full.
+"""Central detection logic for cleaning state, mop washing, water low, and waste full.
 
-This module implements the priority-based detection described in the spec.
+This module implements priority-based detection and hardware state parsing.
 It is pure Python and unit-testable without Home Assistant.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from .const import UNAVAILABLE_STATES
 
 
 def detect_cleaning(
@@ -18,17 +18,9 @@ def detect_cleaning(
 
     Priority order:
         1. Dedicated cleaning binary sensor
-        2. Status sensor (check for cleaning-related states)
-        3. Vacuum state entity (check for cleaning states)
+        2. Status sensor (check for active cleaning states)
+        3. Vacuum state entity (check for cleaning state)
         4. Fallback (return False)
-
-    Args:
-        cleaning_entity_state: State of the cleaning binary sensor, or None.
-        status_entity_value: Value of the status sensor, or None.
-        vacuum_state: State string from the vacuum entity, or None.
-
-    Returns:
-        True if the vacuum appears to be cleaning.
     """
     # Priority 1: dedicated cleaning binary sensor
     if cleaning_entity_state is not None:
@@ -36,36 +28,23 @@ def detect_cleaning(
 
     # Priority 2: status sensor
     if status_entity_value is not None:
-        return _is_status_cleaning(status_entity_value)
+        status_lower = str(status_entity_value).lower().strip()
+        if status_lower not in UNAVAILABLE_STATES:
+            return _is_status_cleaning(status_lower)
 
     # Priority 3: vacuum state
     if vacuum_state is not None:
-        return _is_vacuum_cleaning(vacuum_state)
+        state_lower = str(vacuum_state).lower().strip()
+        if state_lower not in UNAVAILABLE_STATES:
+            return _is_vacuum_cleaning(state_lower)
 
     # Priority 4: fallback
     return False
 
 
 def _is_status_cleaning(status: str) -> bool:
-    """Check if a status string indicates cleaning."""
+    """Check if a status string indicates active floor cleaning."""
     status_lower = str(status).lower().strip()
-    cleaning_statuses = {
-        "cleaning",
-        "mopping",
-        "sweeping",
-        "working",
-        "in_cleaning",
-        "cleaning_up",
-        "segment_cleaning",
-        "spot_cleaning",
-        "auto_cleaning",
-        "quick_build_map",
-        "mapping",
-        "zoned_cleaning",
-        "returning_to_dock",
-        "charging",  # Some vacuums report charging while at dock between cleaning segments
-    }
-    # Only return True for active cleaning states
     active_cleaning = {
         "cleaning",
         "mopping",
@@ -76,24 +55,19 @@ def _is_status_cleaning(status: str) -> bool:
         "segment_cleaning",
         "spot_cleaning",
         "auto_cleaning",
-        "quick_build_map",
-        "mapping",
         "zoned_cleaning",
+        "zone_cleaning",
+        "room_cleaning",
+        "selective_room_cleaning",
+        "vacuuming_and_mopping",
+        "sweeping_and_mopping",
+        "sweeping_and_mopping_up",
     }
     return status_lower in active_cleaning
 
 
 def _is_vacuum_cleaning(state: str) -> bool:
-    """Check if a vacuum state indicates cleaning.
-
-    Home Assistant vacuum states:
-    - cleaning
-    - docked
-    - returning
-    - error
-    - paused
-    - idle
-    """
+    """Check if a vacuum entity state indicates active cleaning."""
     state_lower = str(state).lower().strip()
     return state_lower == "cleaning"
 
@@ -104,39 +78,30 @@ def detect_water_low(
     predicted_remaining_pct: float,
     threshold_pct: float,
 ) -> tuple[bool, str]:
-    """Detect water low condition.
+    """Detect water low condition (hardware error OR predicted threshold).
 
-    Priority order:
-        1. Clean water box binary sensor (True = low)
-        2. Dock error sensor (True = clean water error)
-        3. Prediction model (based on estimated remaining)
-
-    Args:
-        clean_water_sensor_state: State of clean water box sensor (True = water low/empty).
-            None if not configured.
-        dock_error_state: State of dock error sensor (True = error).
-            None if not configured.
-        predicted_remaining_pct: Predicted water remaining percentage.
-        threshold_pct: Threshold percentage for water low warning.
+    Triggers True if ANY of the following holds:
+        1. Clean water sensor reports low/empty (True)
+        2. Dock error sensor reports a clean water error (True)
+        3. Predicted remaining percentage <= threshold_pct
 
     Returns:
-        Tuple of (is_water_low, source) where source is the detection method used.
+        Tuple of (is_water_low, source).
     """
-    # Priority 1 & 2: If ANY configured hardware sensor indicates water low, report it
     if clean_water_sensor_state is True:
         return (True, "clean_water_sensor")
     if dock_error_state is True:
         return (True, "dock_error_sensor")
 
-    # If physical sensors are configured and neither is True, physical sensors say water is OK
-    if clean_water_sensor_state is not None:
+    if predicted_remaining_pct <= threshold_pct:
+        return (True, "prediction_model")
+
+    if clean_water_sensor_state is False:
         return (False, "clean_water_sensor")
-    if dock_error_state is not None:
+    if dock_error_state is False:
         return (False, "dock_error_sensor")
 
-    # Priority 3: prediction model (only when no hardware sensors are configured)
-    is_low = predicted_remaining_pct <= threshold_pct
-    return (is_low, "prediction_model")
+    return (False, "prediction_model")
 
 
 def detect_waste_full(
@@ -145,39 +110,30 @@ def detect_waste_full(
     predicted_waste_pct: float,
     threshold_pct: float,
 ) -> tuple[bool, str]:
-    """Detect waste tank full condition.
+    """Detect waste tank full condition (hardware error OR predicted threshold).
 
-    Priority order:
-        1. Dirty water box binary sensor (True = full)
-        2. Dock error sensor (True = dirty water error)
-        3. Prediction model
-
-    Args:
-        dirty_water_sensor_state: State of dirty water box sensor (True = tank full).
-            None if not configured.
-        dock_error_state: State of dock error sensor (True = error).
-            None if not configured.
-        predicted_waste_pct: Predicted waste tank fill percentage.
-        threshold_pct: Threshold percentage for waste full warning.
+    Triggers True if ANY of the following holds:
+        1. Dirty water sensor reports full (True)
+        2. Dock error sensor reports a dirty/waste water error (True)
+        3. Predicted waste percentage >= threshold_pct
 
     Returns:
-        Tuple of (is_waste_full, source) where source is the detection method used.
+        Tuple of (is_waste_full, source).
     """
-    # Priority 1 & 2: If ANY configured hardware sensor indicates full, report it
     if dirty_water_sensor_state is True:
         return (True, "dirty_water_sensor")
     if dock_error_state is True:
         return (True, "dock_error_sensor")
 
-    # If physical sensors are configured and neither is True, physical sensors say waste is OK
-    if dirty_water_sensor_state is not None:
+    if predicted_waste_pct >= threshold_pct:
+        return (True, "prediction_model")
+
+    if dirty_water_sensor_state is False:
         return (False, "dirty_water_sensor")
-    if dock_error_state is not None:
+    if dock_error_state is False:
         return (False, "dock_error_sensor")
 
-    # Priority 3: prediction model
-    is_full = predicted_waste_pct >= threshold_pct
-    return (is_full, "prediction_model")
+    return (False, "prediction_model")
 
 
 def detect_refill(
@@ -188,38 +144,25 @@ def detect_refill(
 ) -> tuple[bool, str]:
     """Detect whether the clean water tank has been refilled.
 
-    Priority order:
-        1. Clean water binary sensor clears (was warning, now clear)
-        2. Dock error clears (was error, now clear)
-        3. Manual refill button
+    Automatic refill triggers ONLY when:
+        - A hardware clean-water warning was previously latched, AND
+        - NO configured clean-water hardware indicator is still active (True), AND
+        - At least one hardware indicator is explicitly confirmed clear (False).
 
-    A refill is detected if:
-    - Clean water sensor cleared after warning
-    - Dock error cleared after warning
-    - Manual refill button was pressed
-
-    Args:
-        clean_water_sensor_state: Current state of clean water sensor (True = low).
-            None if not configured.
-        dock_error_state: Current dock error state.
-            None if not configured.
-        manual_refill: Whether the manual refill button was pressed.
-        warning_was_latched: Whether a water low warning was previously latched.
-
-    Returns:
-        Tuple of (refill_detected, source).
+    This prevents dual-sensor conflicts where one sensor is False while another
+    is still reporting an active water-empty error, and prevents false resets
+    when sensors briefly become unavailable (None).
     """
-    # Priority 1: clean water sensor clears after a warning
-    if clean_water_sensor_state is not None:
-        if warning_was_latched and not clean_water_sensor_state:
-            return (True, "clean_water_sensor_cleared")
+    any_hardware_active = (clean_water_sensor_state is True) or (
+        dock_error_state is True
+    )
 
-    # Priority 2: dock error clears after a warning
-    if dock_error_state is not None:
-        if warning_was_latched and not dock_error_state:
+    if warning_was_latched and not any_hardware_active:
+        if clean_water_sensor_state is False:
+            return (True, "clean_water_sensor_cleared")
+        if dock_error_state is False:
             return (True, "dock_error_cleared")
 
-    # Priority 3: manual refill button
     if manual_refill:
         return (True, "manual_refill")
 
@@ -239,33 +182,21 @@ def detect_waste_empty(
 ) -> tuple[bool, str]:
     """Detect whether the waste tank has been emptied.
 
-    Priority order:
-        1. Dirty water binary sensor clears (was full, now clear)
-        2. Dock full error clears (was error, now clear)
-        3. Manual empty button
-
-    Args:
-        dirty_water_sensor_state: Current state of dirty water sensor (True = full).
-            None if not configured.
-        dock_error_state: Current dock error state.
-            None if not configured.
-        manual_empty: Whether the manual empty button was pressed.
-        warning_was_latched: Whether a waste full warning was previously latched.
-
-    Returns:
-        Tuple of (empty_detected, source).
+    Automatic empty triggers ONLY when:
+        - A hardware dirty-water warning was previously latched, AND
+        - NO configured dirty-water hardware indicator is still active (True), AND
+        - At least one hardware indicator is explicitly confirmed clear (False).
     """
-    # Priority 1: dirty water sensor clears after a warning
-    if dirty_water_sensor_state is not None:
-        if warning_was_latched and not dirty_water_sensor_state:
-            return (True, "dirty_water_sensor_cleared")
+    any_hardware_active = (dirty_water_sensor_state is True) or (
+        dock_error_state is True
+    )
 
-    # Priority 2: dock full error clears after a warning
-    if dock_error_state is not None:
-        if warning_was_latched and not dock_error_state:
+    if warning_was_latched and not any_hardware_active:
+        if dirty_water_sensor_state is False:
+            return (True, "dirty_water_sensor_cleared")
+        if dock_error_state is False:
             return (True, "dock_full_error_cleared")
 
-    # Priority 3: manual empty button
     if manual_empty:
         return (True, "manual_empty")
 
@@ -277,47 +208,87 @@ def detect_waste_empty(
     return (False, "none")
 
 
-def detect_mop_washing(
-    status_entity_value: str | None,
-    vacuum_state: str | None,
-) -> bool:
-    """Detect if the vacuum is currently washing its mop.
+# Exact washing states and exclusions (covers Roborock, Dreame, Ecovacs, Narwal, etc.)
+WASHING_EXCLUSION_SUBSTRINGS = (
+    "going_to",
+    "going to",
+    "go_to",
+    "go to",
+    "returning",
+    "dry",
+    "done",
+    "complete",
+    "finished",
+    "wait",
+    "idle",
+    "error",
+)
 
-    Checks status sensor and vacuum state for washing-related keywords.
-
-    Args:
-        status_entity_value: Value of the status sensor, or None.
-        vacuum_state: State string from the vacuum entity, or None.
-
-    Returns:
-        True if mop washing is detected.
-    """
-    washing_keywords = {
+WASHING_EXACT_KEYWORDS = frozenset(
+    {
         "washing",
         "mop_washing",
         "washing_mop",
+        "washing_mops",
+        "washing_the_mop",
+        "washing_the_mop_2",
         "dock_washing",
         "cleaning_mop",
         "mop_cleaning",
         "auto_washing",
-        "washing_mops",
+        "mop_wash",
+        "wash_mop",
+        "pad_washing",
+        "washing_pad",
+        "washing_cloth",
+        "self_cleaning",
     }
+)
 
-    if status_entity_value is not None:
-        status_lower = str(status_entity_value).lower().strip()
-        if status_lower in washing_keywords:
-            return True
-        # Also check if "wash" is in the status
-        if "wash" in status_lower and "mop" not in status_lower:
-            return True
 
-    if vacuum_state is not None:
-        state_lower = str(vacuum_state).lower().strip()
-        if state_lower in washing_keywords:
+def detect_mop_washing(
+    status_entity_value: str | None,
+    vacuum_state: str | None,
+) -> bool:
+    """Detect if the vacuum is actively washing its mop right now.
+
+    Recognizes official Roborock states like 'washing_the_mop' and 'washing_the_mop_2'
+    while excluding transit/drying states like 'going_to_wash_the_mop' or 'drying'.
+    """
+    for raw in (status_entity_value, vacuum_state):
+        if raw is None:
+            continue
+        text = str(raw).lower().strip()
+        if not text or text in UNAVAILABLE_STATES:
+            continue
+        if any(excl in text for excl in WASHING_EXCLUSION_SUBSTRINGS):
+            continue
+        if text in WASHING_EXACT_KEYWORDS:
+            return True
+        if "wash" in text:
             return True
 
     return False
 
+
+# Specific Roborock / dock non-tank errors that must NEVER falsely match clean or dirty tank resets
+NON_TANK_DOCK_ERRORS = frozenset(
+    {
+        "cleaning_tank_full_or_blocked",
+        "cleaning tank full or blocked",
+        "duct_blockage",
+        "duct blockage",
+        "no_dustbin",
+        "no dustbin",
+        "dustbin_full",
+        "dust_bin_full",
+        "dirty_tank_latch_open",
+        "dirty tank latch open",
+        "maintenance_brush_jammed",
+        "water_filter_blocked",
+        "strainer_blocked",
+    }
+)
 
 # Dock error parsing keywords
 CLEAN_WATER_ERROR_KEYWORDS = [
@@ -345,6 +316,10 @@ CLEAN_WATER_ERROR_KEYWORDS = [
     "water tank empty",
     "water_empty",
     "water empty",
+    "water_shortage",
+    "water shortage",
+    "clean_water_shortage",
+    "clean water shortage",
     "no_water",
     "no water",
     "water_low",
@@ -387,8 +362,6 @@ CLEAN_WATER_ERROR_KEYWORDS = [
     "clean tank not installed",
     "water_box_uninstalled",
     "water box uninstalled",
-    "clean_water_box_filter_blocked",
-    "clean water filter blocked",
 ]
 
 DIRTY_WATER_ERROR_KEYWORDS = [
@@ -404,6 +377,8 @@ DIRTY_WATER_ERROR_KEYWORDS = [
     "dirty water tank full",
     "waste_water_full",
     "waste water full",
+    "waste_water_tank_full",
+    "waste water tank full",
     "waste_tank_full",
     "waste tank full",
     "waste_box_full",
@@ -455,26 +430,48 @@ DIRTY_WATER_ERROR_KEYWORDS = [
 ]
 
 
-NORMAL_DOCK_STATES = (
-    "off", "false", "0", "no", "ok", "normal", "none", "",
-    "idle", "docked", "charging", "ready", "standby", "cleared", "success",
-    "no_error", "no error", "clear", "healthy", "good",
+NORMAL_DOCK_STATES = frozenset(
+    {
+        "off",
+        "false",
+        "0",
+        "no",
+        "ok",
+        "normal",
+        "none",
+        "",
+        "idle",
+        "docked",
+        "charging",
+        "ready",
+        "standby",
+        "cleared",
+        "success",
+        "no_error",
+        "no error",
+        "clear",
+        "healthy",
+        "good",
+    }
 )
 
 
 def parse_dock_error_clean(dock_error_raw: str | bool | None) -> bool | None:
     """Parse dock error state for clean water issues.
 
-    Checks if the dock error text indicates a clean water problem
-    (empty, low, missing, not installed). Returns True if clean water issue detected,
-    False if normal / cleared / ok or unrelated, None if no input.
+    Returns:
+        True if a clean water empty/low/missing error is detected.
+        False if normal / ok / unrelated error.
+        None if input is None or transient unavailable/unknown.
     """
     if dock_error_raw is None:
         return None
     if isinstance(dock_error_raw, bool):
         return dock_error_raw
     text = str(dock_error_raw).lower().strip()
-    if text in NORMAL_DOCK_STATES:
+    if text in UNAVAILABLE_STATES:
+        return None
+    if text in NORMAL_DOCK_STATES or text in NON_TANK_DOCK_ERRORS:
         return False
 
     # Check for specific clean water error keywords
@@ -484,21 +481,68 @@ def parse_dock_error_clean(dock_error_raw: str | bool | None) -> bool | None:
 
     # If text explicitly indicates normal / ok / installed / full / ready state
     ok_indicators = (
-        "ok", "normal", "installed", "attached", "present", "inserted",
-        "cleared", "ready", "good", "full", "healthy", "success", "clear"
+        "ok",
+        "normal",
+        "installed",
+        "attached",
+        "present",
+        "inserted",
+        "cleared",
+        "ready",
+        "good",
+        "full",
+        "healthy",
+        "success",
+        "clear",
     )
     has_ok = any(ok in text for ok in ok_indicators)
-    has_err = any(err in text for err in (
-        "empty", "low", "missing", "not_installed", "not installed",
-        "uninstalled", "not_attached", "not attached", "detached",
-        "insufficient", "dry", "problem", "fault", "leak", "blocked"
-    ))
+    has_err = any(
+        err in text
+        for err in (
+            "empty",
+            "low",
+            "shortage",
+            "missing",
+            "not_installed",
+            "not installed",
+            "uninstalled",
+            "not_attached",
+            "not attached",
+            "detached",
+            "insufficient",
+            "dry",
+            "problem",
+            "fault",
+            "leak",
+            "blocked",
+        )
+    )
     if has_ok and not has_err:
         return False
 
-    # Check for general clean water mention with error words
-    has_clean_kw = any(kw in text for kw in ("clean", "water_box", "water box", "water_tank", "water tank", "fresh_water", "fresh water"))
-    if has_clean_kw and has_err and not any(dirty in text for dirty in ("dirty", "waste", "sewage")):
+    # Check for general clean water mention with error words (excluding dirty/waste/cleaning_tank)
+    has_clean_kw = any(
+        kw in text
+        for kw in (
+            "clean_water",
+            "clean water",
+            "clean_tank",
+            "clean tank",
+            "clean_box",
+            "clean box",
+            "water_box",
+            "water box",
+            "water_tank",
+            "water tank",
+            "fresh_water",
+            "fresh water",
+        )
+    )
+    if (
+        has_clean_kw
+        and has_err
+        and not any(dirty in text for dirty in ("dirty", "waste", "sewage", "cleaning_tank"))
+    ):
         return True
 
     # Generic dock error indicators (could be clean or dirty)
@@ -511,16 +555,19 @@ def parse_dock_error_clean(dock_error_raw: str | bool | None) -> bool | None:
 def parse_dock_error_dirty(dock_error_raw: str | bool | None) -> bool | None:
     """Parse dock error state for dirty/waste water issues.
 
-    Checks if the dock error text indicates a dirty/waste water problem
-    (tank full, overflow, missing). Returns True if dirty water issue detected,
-    False if normal / cleared / ok or unrelated, None if no input.
+    Returns:
+        True if a dirty/waste water full/overflow/missing error is detected.
+        False if normal / ok / unrelated error.
+        None if input is None or transient unavailable/unknown.
     """
     if dock_error_raw is None:
         return None
     if isinstance(dock_error_raw, bool):
         return dock_error_raw
     text = str(dock_error_raw).lower().strip()
-    if text in NORMAL_DOCK_STATES:
+    if text in UNAVAILABLE_STATES:
+        return None
+    if text in NORMAL_DOCK_STATES or text in NON_TANK_DOCK_ERRORS:
         return False
 
     # Check for specific dirty water error keywords
@@ -530,21 +577,50 @@ def parse_dock_error_dirty(dock_error_raw: str | bool | None) -> bool | None:
 
     # If text explicitly indicates normal / ok / installed / emptied / empty / ready state
     ok_indicators = (
-        "ok", "normal", "installed", "attached", "present", "inserted",
-        "cleared", "ready", "good", "empty", "emptied", "healthy", "success", "clear"
+        "ok",
+        "normal",
+        "installed",
+        "attached",
+        "present",
+        "inserted",
+        "cleared",
+        "ready",
+        "good",
+        "empty",
+        "emptied",
+        "healthy",
+        "success",
+        "clear",
     )
     has_ok = any(ok in text for ok in ok_indicators)
-    has_err = any(err in text for err in (
-        "full", "overflow", "missing", "not_installed", "not installed",
-        "uninstalled", "not_attached", "not attached", "detached",
-        "problem", "fault", "leak", "blocked"
-    ))
+    has_err = any(
+        err in text
+        for err in (
+            "full",
+            "overflow",
+            "missing",
+            "not_installed",
+            "not installed",
+            "uninstalled",
+            "not_attached",
+            "not attached",
+            "detached",
+            "problem",
+            "fault",
+            "leak",
+            "blocked",
+        )
+    )
     if has_ok and not has_err:
         return False
 
     # Check for general dirty/waste mention with error words
     has_dirty_kw = any(kw in text for kw in ("dirty", "waste", "sewage"))
-    if has_dirty_kw and has_err and not any(clean in text for clean in ("clean", "fresh_water", "fresh water")):
+    if (
+        has_dirty_kw
+        and has_err
+        and not any(clean in text for clean in ("clean", "fresh_water", "fresh water"))
+    ):
         return True
 
     # Generic dock error indicators (could be clean or dirty)
@@ -552,3 +628,71 @@ def parse_dock_error_dirty(dock_error_raw: str | bool | None) -> bool | None:
         return True
 
     return False
+
+
+def parse_clean_water_sensor(raw: str | bool | None) -> bool | None:
+    """Parse a dedicated clean water sensor (binary_sensor OR string sensor).
+
+    Returns:
+        True if sensor indicates clean water is low/empty/shortage.
+        False if sensor indicates clean water is OK/normal/full.
+        None if unavailable/unknown/unparseable.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        return raw
+    text = str(raw).lower().strip()
+    if not text or text in UNAVAILABLE_STATES:
+        return None
+    if text in ("on", "true", "1", "yes", "active", "problem", "error", "empty", "low", "shortage", "insufficient"):
+        return True
+    if text in ("off", "false", "0", "no", "inactive", "ok", "normal", "full", "sufficient", "none", "clear"):
+        return False
+    return parse_dock_error_clean(text)
+
+
+def parse_dirty_water_sensor(raw: str | bool | None) -> bool | None:
+    """Parse a dedicated dirty/waste water sensor (binary_sensor OR string sensor).
+
+    Returns:
+        True if sensor indicates dirty/waste tank is full/overflow.
+        False if sensor indicates dirty/waste tank is OK/normal/empty.
+        None if unavailable/unknown/unparseable.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        return raw
+    text = str(raw).lower().strip()
+    if not text or text in UNAVAILABLE_STATES:
+        return None
+    if text in ("on", "true", "1", "yes", "active", "problem", "error", "full", "overflow"):
+        return True
+    if text in ("off", "false", "0", "no", "inactive", "ok", "normal", "empty", "emptied", "none", "clear"):
+        return False
+    return parse_dock_error_dirty(text)
+
+
+def is_presence_attachment_entity(entity_id: str | None) -> bool:
+    """Return True if an entity ID represents a tank/mop physical attachment sensor.
+
+    Entities like 'binary_sensor.roborock_..._water_box_attached' report 'on'
+    during normal operation when the box is attached, NOT when water is empty.
+    """
+    if not entity_id:
+        return False
+    lower = entity_id.lower()
+    return any(
+        token in lower
+        for token in (
+            "_attached",
+            "attached_",
+            "_installed",
+            "_present",
+            "_carriage",
+            "mop_attached",
+            "water_box_attached",
+            "water_tank_attached",
+        )
+    )

@@ -99,16 +99,25 @@ class TestRefillDetection:
         assert detected is False
         assert source == "none"
 
-    def test_priority_clean_water_sensor_over_dock_error(self):
-        """Test that clean water sensor takes priority over dock error."""
+    def test_dual_sensor_active_dock_error_blocks_false_refill(self):
+        """Test that an active dock error prevents a healthy secondary sensor from triggering refill."""
         detected, source = detect_refill(
             clean_water_sensor_state=False,
             dock_error_state=True,
             manual_refill=False,
             warning_was_latched=True,
         )
-        assert detected is True
-        assert source == "clean_water_sensor_cleared"
+        assert detected is False
+
+        # Once BOTH hardware indicators are clear, refill is detected
+        detected_both_clear, source_both_clear = detect_refill(
+            clean_water_sensor_state=False,
+            dock_error_state=False,
+            manual_refill=False,
+            warning_was_latched=True,
+        )
+        assert detected_both_clear is True
+        assert source_both_clear == "clean_water_sensor_cleared"
 
     def test_priority_dock_error_over_manual(self):
         """Test that dock error takes priority over manual refill."""

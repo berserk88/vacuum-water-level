@@ -50,9 +50,8 @@ class TestReserveLearningSourceFilter:
         with patch.object(coord, "get_water_low", return_value=(True, "prediction_model")):
             coord._check_water_low_warning()
 
-        # Warning should be latched
-        assert coord.state.clean_warning_latched is True
-        # Reserve should NOT be updated (still 0)
+        # Prediction source must NOT set the hardware warning latch or update reserve
+        assert coord.state.clean_warning_latched is False
         assert coord.reserve.clean_reserve_ml == 0.0
 
     def test_reserve_updated_from_clean_sensor(self, mock_hass, mock_config_entry, mock_storage):
@@ -96,7 +95,8 @@ class TestReserveLearningSourceFilter:
         with patch.object(coord, "get_waste_full", return_value=(True, "prediction_model")):
             coord._check_waste_full_warning()
 
-        assert coord.state.dirty_warning_latched is True
+        # Prediction source must NOT set the hardware warning latch or update reserve
+        assert coord.state.dirty_warning_latched is False
         assert coord.reserve.dirty_reserve_ml == 0.0
 
     def test_dirty_reserve_updated_from_dirty_sensor(self, mock_hass, mock_config_entry, mock_storage):
@@ -159,61 +159,61 @@ class TestRefillDetectionInCoordinator:
 
 
 class TestRefillDuringActiveCleaning:
-    """Tests that refill during active cleaning uses checkpointed usage."""
+    """Tests that refill during active cleaning calibrates and continues tracking cleanly."""
 
-    def test_refill_during_cleaning_checkpoints_session(self, mock_hass, mock_config_entry, mock_storage):
-        """Test that refill during active cleaning includes provisional usage."""
+    def test_refill_during_cleaning_calibrates_and_resets(self, mock_hass, mock_config_entry, mock_storage):
+        """Test that refill during active cleaning resets usage, clears latch, and preserves cursor."""
         coord = _make_coordinator(mock_hass, mock_config_entry, mock_storage)
 
-        # Set up: cleaning in progress, sensor cleared, warning latched
-        coord._cached_clean_water_sensor = False
-        coord.state.clean_warning_latched = True
-        coord.state.cleaning_in_progress = True
-        coord.state.session_checkpointed = False
-        coord.state.water_used_since_refill_ml = 0.0  # No completed sessions
-
-        # Mock provisional usage
-        coord._cached_area = 50.0
-        coord._session_area_start = 0.0
+        # Simulate active cleaning session that already tracked 50 m² incrementally
         coord._cached_mop_mode = "on"
         coord._cached_mop_intensity = "medium"
-        coord._session_wash_count = 1
+        coord._cached_area = 0.0
+        with patch.object(coord, "_is_cleaning", return_value=True):
+            coord._process_cleaning_cycle()
+            coord._cached_area = 50.0
+            coord._process_cleaning_cycle()
 
+        assert coord.state.water_used_since_refill_ml == pytest.approx(100.0)
+        assert coord.water_model.pending_area_m2 == pytest.approx(50.0)
+
+        # Hardware water-low latches, then clears (refilled mid-clean)
+        coord._cached_clean_water_sensor = True
+        coord._check_water_low_warning()
+        assert coord.state.clean_warning_latched is True
+
+        coord._cached_clean_water_sensor = False
         coord._check_refill()
 
-        # After checkpoint, session should be checkpointed
-        # (water_used_since_refill_ml is reset to 0 by the refill calibration,
-        #  but the checkpoint ensures calibration had accurate data)
-        assert coord.state.session_checkpointed is True
-        # Warning latch should be cleared
+        # Water reset, latch cleared, model calibrated against effective capacity
+        assert coord.state.water_used_since_refill_ml == 0.0
         assert coord.state.clean_warning_latched is False
+        assert coord.water_model.cycles_observed == 1
+        assert coord.state.session_last_area == 50.0
 
-    def test_checkpotted_session_not_double_counted(self, mock_hass, mock_config_entry, mock_storage):
-        """Test that a checkpointed session isn't counted again when it ends."""
+    def test_continued_cleaning_after_mid_session_refill_tracks_only_new_area(self, mock_hass, mock_config_entry, mock_storage):
+        """Test that cleaning after a mid-session refill tracks new area without double counting or freezing."""
         coord = _make_coordinator(mock_hass, mock_config_entry, mock_storage)
-
-        # Session already checkpointed
         coord.state.cleaning_in_progress = True
-        coord.state.session_checkpointed = True
-        coord.state.water_used_since_refill_ml = 100.0  # From checkpoint
-
-        # Simulate session ending
-        coord._cached_area = 50.0
-        coord._session_area_start = 0.0
+        coord.state.session_last_area = 50.0
+        coord.state.water_used_since_refill_ml = 0.0
         coord._cached_mop_mode = "on"
         coord._cached_mop_intensity = "medium"
-        coord._session_wash_count = 1
 
-        # Process cleaning cycle - should not double count
-        # We need to simulate cleaning ending
+        # Robot continues cleaning from 50 -> 70 m² after refill, then finishes
+        coord._cached_area = 70.0
+        with patch.object(coord, "_is_cleaning", return_value=True):
+            coord._process_cleaning_cycle()
+
+        # Only the 20 m² after refill is counted (20 * 2.0 = 40.0 mL)
+        assert coord.state.water_used_since_refill_ml == pytest.approx(40.0)
+
+        # Session ends at 70 m² -> no double counting!
         with patch.object(coord, "_is_cleaning", return_value=False):
             coord._process_cleaning_cycle()
 
-        # Water used should still be 100 (not doubled)
-        assert coord.state.water_used_since_refill_ml == 100.0
-        # Session should be cleared
+        assert coord.state.water_used_since_refill_ml == pytest.approx(40.0)
         assert coord.state.cleaning_in_progress is False
-        assert coord.state.session_checkpointed is False
 
 
 class TestDockErrorSpecificityInCoordinator:

@@ -13,41 +13,37 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.storage import Store
 
-from .const import STORAGE_KEY, STORAGE_VERSION, STORAGE_MINOR_VERSION
+from .const import (
+    DEFAULT_BASE_ML_PER_M2,
+    DEFAULT_WASH_VOLUME_ML,
+    DEFAULT_WASTE_RATIO,
+    MOP_INTENSITY_MULTIPLIERS,
+    STORAGE_KEY,
+    STORAGE_MINOR_VERSION,
+    STORAGE_VERSION,
+)
 from .learning import (
     ReserveLearning,
     VacuumWaterState,
-    WaterModel,
     WasteModel,
+    WaterModel,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
 # Current data schema version
-DATA_VERSION = 1
+DATA_VERSION = 2
 
 
 class VacuumWaterStorage:
-    """Manages persistent storage for a single vacuum config entry.
-
-    Stores:
-        - water_model: Adaptive clean water consumption model
-        - waste_model: Adaptive waste water model
-        - reserve_learning: Learned reserve volumes
-        - runtime_state: Runtime tracking state
-        - version: Schema version for migrations
-    """
+    """Manages persistent storage for a single vacuum config entry."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
-        """Initialize storage for a config entry.
-
-        Args:
-            hass: Home Assistant instance.
-            entry_id: Config entry ID (stable across entity renames).
-        """
+        """Initialize storage for a config entry."""
         self._hass = hass
         self._entry_id = entry_id
         from homeassistant.helpers.storage import Store
+
         self._store: Store = Store(
             hass,
             STORAGE_VERSION,
@@ -57,14 +53,9 @@ class VacuumWaterStorage:
         self._data: dict[str, Any] = {}
 
     async def async_load(self) -> dict[str, Any]:
-        """Load data from storage, applying migrations if needed.
-
-        Returns:
-            The loaded (and possibly migrated) data dictionary.
-        """
+        """Load data from storage, applying migrations if needed."""
         raw = await self._store.async_load()
         if raw is None:
-            # First run - initialize defaults
             self._data = self._default_data()
         else:
             self._data = self._migrate(raw)
@@ -82,64 +73,37 @@ class VacuumWaterStorage:
         }
 
     def _migrate(self, data: dict[str, Any]) -> dict[str, Any]:
-        """Migrate data from older schema versions.
-
-        Args:
-            data: Raw loaded data.
-
-        Returns:
-            Migrated data matching current schema.
-        """
+        """Migrate data from older schema versions."""
         version = data.get("version", 0)
 
         if version < 1:
-            # Migration from v0 (pre-versioned) to v1
             _LOGGER.info(
-                "Vacuum Water Level: Migrating storage from v%d to v%d for entry %s",
+                "Vacuum Water Level: Migrating storage from v%d to v1 for entry %s",
                 version,
-                DATA_VERSION,
                 self._entry_id,
             )
-            # Ensure all required keys exist
-            if "water_model" not in data:
-                data["water_model"] = WaterModel().to_dict()
-            if "waste_model" not in data:
-                data["waste_model"] = WasteModel().to_dict()
-            if "reserve_learning" not in data:
-                data["reserve_learning"] = ReserveLearning().to_dict()
-            if "runtime_state" not in data:
-                data["runtime_state"] = VacuumWaterState().to_dict()
+            data.setdefault("water_model", WaterModel().to_dict())
+            data.setdefault("waste_model", WasteModel().to_dict())
+            data.setdefault("reserve_learning", ReserveLearning().to_dict())
+            data.setdefault("runtime_state", VacuumWaterState().to_dict())
 
-            # Ensure water_model has all correction factors
             wm = data["water_model"]
-            if "correction_factors" not in wm:
-                wm["correction_factors"] = {}
-            if "area_ml_per_m2" not in wm["correction_factors"]:
-                wm["correction_factors"]["area_ml_per_m2"] = 2.0
-            if "mop_intensity_multiplier" not in wm["correction_factors"]:
-                wm["correction_factors"]["mop_intensity_multiplier"] = {
-                    "low": 0.7,
-                    "medium": 1.0,
-                    "high": 1.3,
-                    "max": 1.5,
-                }
-            if "wash_volume_ml" not in wm["correction_factors"]:
-                wm["correction_factors"]["wash_volume_ml"] = 50.0
+            wm.setdefault("correction_factors", {})
+            wm["correction_factors"].setdefault("area_ml_per_m2", DEFAULT_BASE_ML_PER_M2)
+            wm["correction_factors"].setdefault(
+                "mop_intensity_multiplier", dict(MOP_INTENSITY_MULTIPLIERS)
+            )
+            wm["correction_factors"].setdefault("wash_volume_ml", DEFAULT_WASH_VOLUME_ML)
 
-            # Ensure waste_model has waste_ratio
             wsm = data["waste_model"]
-            if "correction_factors" not in wsm:
-                wsm["correction_factors"] = {}
-            if "waste_ratio" not in wsm["correction_factors"]:
-                wsm["correction_factors"]["waste_ratio"] = 0.5
+            wsm.setdefault("correction_factors", {})
+            wsm["correction_factors"].setdefault("waste_ratio", DEFAULT_WASTE_RATIO)
 
-            # Ensure reserve_learning has all fields
             rl = data["reserve_learning"]
             rl.setdefault("clean_reserve_ml", 0.0)
             rl.setdefault("dirty_reserve_ml", 0.0)
             rl.setdefault("warning_cycles", 0)
 
-            # Ensure runtime_state has all fields
             rs = data["runtime_state"]
             rs.setdefault("water_used_since_refill_ml", 0.0)
             rs.setdefault("waste_collected_ml", 0.0)
@@ -157,10 +121,27 @@ class VacuumWaterStorage:
             rs.setdefault("session_start_area", 0.0)
             rs.setdefault("session_checkpointed", False)
 
-            data["version"] = DATA_VERSION
+            version = 1
 
-        # Future migrations would go here:
-        # if version < 2: ...
+        if version < 2:
+            _LOGGER.info(
+                "Vacuum Water Level: Migrating storage from v%d to v%d for entry %s",
+                version,
+                DATA_VERSION,
+                self._entry_id,
+            )
+            wm = data.setdefault("water_model", WaterModel().to_dict())
+            cf = wm.setdefault("correction_factors", {})
+            mults = cf.setdefault("mop_intensity_multiplier", {})
+            for k, v in MOP_INTENSITY_MULTIPLIERS.items():
+                mults.setdefault(k, v)
+
+            rs = data.setdefault("runtime_state", VacuumWaterState().to_dict())
+            rs.setdefault("session_last_area", rs.get("last_area", 0.0))
+            rs.setdefault("session_waiting_for_reset", False)
+            rs.setdefault("wash_active", False)
+
+            data["version"] = DATA_VERSION
 
         return data
 
@@ -169,14 +150,7 @@ class VacuumWaterStorage:
         await self._store.async_save(self._data)
 
     def async_delay_save(self, delay: int = 5) -> None:
-        """Save data with a delay to batch multiple writes.
-
-        This is synchronous - it delegates to the Store's async_delay_save
-        which schedules the save on the event loop.
-
-        Args:
-            delay: Seconds to wait before writing.
-        """
+        """Save data with a delay to batch multiple writes."""
         self._store.async_delay_save(self._save_data, delay)
 
     def _save_data(self) -> dict[str, Any]:

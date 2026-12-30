@@ -29,7 +29,19 @@ except ImportError:
     ha_ent_reg_mock = types.ModuleType("homeassistant.helpers.entity_registry")
     ha_ent_reg_mock.async_get = MagicMock()
     ha_upd_coord_mock = types.ModuleType("homeassistant.helpers.update_coordinator")
-    ha_upd_coord_mock.DataUpdateCoordinator = type("DataUpdateCoordinator", (), {"__init__": lambda self, *a, **kw: None})
+    class _MockDataUpdateCoordinator:
+        def __init__(self, hass, logger=None, *, name=None, update_interval=None, **kw):
+            self.hass = hass
+            self.logger = logger
+            self.name = name
+            self.update_interval = update_interval
+            self.data = None
+            self.last_update_success = True
+
+        def async_set_updated_data(self, data):
+            self.data = data
+
+    ha_upd_coord_mock.DataUpdateCoordinator = _MockDataUpdateCoordinator
     ha_event_mock = types.ModuleType("homeassistant.helpers.event")
     ha_event_mock.async_track_state_change_event = MagicMock()
     ha_config_entries_mock = types.ModuleType("homeassistant.config_entries")

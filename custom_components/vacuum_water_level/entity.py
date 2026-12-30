@@ -7,7 +7,7 @@ from typing import Any
 from homeassistant.helpers.entity import DeviceInfo, EntityDescription
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, INTEGRATION_VERSION
 from .coordinator import VacuumWaterLevelCoordinator
 
 
@@ -50,7 +50,7 @@ class VacuumWaterLevelEntity(CoordinatorEntity):
             name=f"Vacuum Water Level - {vacuum_name}",
             manufacturer="Vacuum Water Level",
             model="Water Level Tracker",
-            sw_version="1.0.0",
+            sw_version=INTEGRATION_VERSION,
         )
 
     @property

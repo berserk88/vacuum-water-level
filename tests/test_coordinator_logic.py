@@ -335,7 +335,7 @@ class TestErrorToOkClearing:
         assert source == "dock_full_error_cleared"
 
     def test_volume_and_pct_aligned_at_all_levels(self):
-        """Test that water volume in mL and remaining % align proportionally."""
+        """Test that water volume in mL and remaining % align proportionally with tank capacity."""
         from custom_components.vacuum_water_level.learning import (
             compute_water_remaining_pct,
             compute_water_remaining_ml,
@@ -344,29 +344,27 @@ class TestErrorToOkClearing:
         )
         capacity = 3500.0
         reserve = 120.0
-        effective_cap = capacity - reserve  # 3380.0
 
         # Full (after refill)
         assert compute_water_remaining_pct(0.0, capacity, reserve) == 100.0
-        assert compute_water_remaining_ml(0.0, capacity, reserve) == effective_cap
+        assert compute_water_remaining_ml(0.0, capacity, reserve) == capacity
 
-        # Half usable
-        half_used = effective_cap / 2
+        # Half capacity
+        half_used = capacity / 2
         assert compute_water_remaining_pct(half_used, capacity, reserve) == 50.0
         assert compute_water_remaining_ml(half_used, capacity, reserve) == half_used
 
-        # Empty (water low alert level)
-        assert compute_water_remaining_pct(effective_cap, capacity, reserve) == 0.0
-        assert compute_water_remaining_ml(effective_cap, capacity, reserve) == 0.0
+        # Empty
+        assert compute_water_remaining_pct(capacity, capacity, reserve) == 0.0
+        assert compute_water_remaining_ml(capacity, capacity, reserve) == 0.0
 
         # Dirty tank: Empty (after empty)
         dirty_cap = 3000.0
         dirty_reserve = 150.0
-        effective_dirty = dirty_cap - dirty_reserve  # 2850.0
         assert compute_waste_pct(0.0, dirty_cap, dirty_reserve) == 0.0
         assert compute_waste_ml(0.0, dirty_cap, dirty_reserve) == 0.0
 
         # Dirty tank: Full (at capacity limit)
-        assert compute_waste_pct(effective_dirty, dirty_cap, dirty_reserve) == 100.0
-        assert compute_waste_ml(effective_dirty, dirty_cap, dirty_reserve) == effective_dirty
+        assert compute_waste_pct(dirty_cap, dirty_cap, dirty_reserve) == 100.0
+        assert compute_waste_ml(dirty_cap, dirty_cap, dirty_reserve) == dirty_cap
 

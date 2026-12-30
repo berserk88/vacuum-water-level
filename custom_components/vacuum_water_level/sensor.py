@@ -47,7 +47,6 @@ SENSOR_DESCRIPTIONS = [
     SensorEntityDescription(
         key=SENSOR_WATER_REMAINING_PCT,
         name="Water Remaining",
-        device_class=SensorDeviceClass.BATTERY,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement="%",
         icon="mdi:water-percent",
@@ -71,7 +70,6 @@ SENSOR_DESCRIPTIONS = [
     SensorEntityDescription(
         key=SENSOR_WASTE_TANK_PCT,
         name="Waste Tank Level",
-        device_class=SensorDeviceClass.BATTERY,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement="%",
         icon="mdi:trash-can-outline",
@@ -148,7 +146,7 @@ class VacuumWaterLevelSensor(VacuumWaterLevelEntity, SensorEntity):
             return round(self.coordinator.get_water_remaining_ml(), 1)
 
         if key == SENSOR_WATER_USED_SINCE_REFILL:
-            return round(self.coordinator.state.water_used_since_refill_ml, 1)
+            return round(self.coordinator._get_current_clean_used(), 1)
 
         if key == SENSOR_WASTE_TANK_PCT:
             return round(self.coordinator.get_waste_pct(), 1)
@@ -209,6 +207,7 @@ class VacuumWaterLevelSensor(VacuumWaterLevelEntity, SensorEntity):
                 ),
                 "water_low_threshold": self.coordinator.water_low_threshold,
                 "is_water_low": is_low,
+                "hardware_warning_latched": self.coordinator.state.clean_warning_latched,
                 "detection_source": source,
                 "cycles_observed": self.coordinator.water_model.cycles_observed,
             }
@@ -251,6 +250,7 @@ class VacuumWaterLevelSensor(VacuumWaterLevelEntity, SensorEntity):
                 ),
                 "waste_full_threshold": self.coordinator.waste_full_threshold,
                 "is_waste_full": is_full,
+                "hardware_warning_latched": self.coordinator.state.dirty_warning_latched,
                 "detection_source": source,
                 "cycles_observed": self.coordinator.waste_model.cycles_observed,
             }
